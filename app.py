@@ -201,23 +201,25 @@ def serialise(analysis: dict) -> dict:
     a = analysis["timing"]
     f = analysis["final"]
     info = analysis["info"]
+    fi = analysis.get("fast_info", {})
     return {
         "ticker":   analysis["ticker"],
         "date":     datetime.now().strftime("%Y-%m-%d %H:%M"),
         "name":     info.get("longName", analysis["ticker"]),
         "sector":   info.get("sector", "N/A"),
         "industry": info.get("industry", "N/A"),
-        "market_cap": info.get("marketCap", 0),
+        "market_cap": info.get("marketCap") or fi.get("market_cap") or 0,
         "price":    t["current_price"],
         "change_pct": info.get("regularMarketChangePercent", 0) or 0,
-        "week52_high": info.get("fiftyTwoWeekHigh", 0) or 0,
-        "week52_low":  info.get("fiftyTwoWeekLow",  0) or 0,
+        "week52_high": info.get("fiftyTwoWeekHigh") or fi.get("year_high") or 0,
+        "week52_low":  info.get("fiftyTwoWeekLow")  or fi.get("year_low")  or 0,
         "pe_trailing": info.get("trailingPE", 0) or 0,
         "pe_forward":  info.get("forwardPE",  0) or 0,
-        "volume":   info.get("regularMarketVolume", 0) or 0,
-        "avg_volume": info.get("averageVolume", 0) or 0,
+        "volume":   info.get("regularMarketVolume") or fi.get("three_month_avg_vol") or 0,
+        "avg_volume": info.get("averageVolume") or fi.get("three_month_avg_vol") or 0,
         "beta":     info.get("beta", 0) or 0,
         "dividend_yield": (info.get("dividendYield") or 0) * 100,
+        "hist_error": analysis.get("hist_error", ""),
         "trend": {
             "grade": t["grade"],
             "ma50": t["ma50"], "ma200": t["ma200"],
@@ -527,7 +529,20 @@ def tab_analysis():
                 save_analysis(rec)
                 st.session_state["current_rec"] = rec
                 st.session_state["analyses"] = load_analyses()
-                st.success(f"✅ {ticker} 분석 완료!")
+                hist_err = analysis.get("hist_error", "")
+                if hist_err == "rate_limit":
+                    st.warning(
+                        "⚠️ **Yahoo Finance 속도 제한** — 히스토리 없이 부분 분석입니다. "
+                        "S(추세)·A(타이밍) 점수는 fast_info 기반이며 정확도가 낮을 수 있습니다. "
+                        "15~30분 후 다시 시도하면 완전한 분석이 가능합니다."
+                    )
+                elif hist_err == "empty":
+                    st.warning(
+                        "⚠️ **주가 데이터 조회 실패** — 부분 분석입니다. "
+                        "티커를 다시 확인하거나 잠시 후 다시 시도해주세요."
+                    )
+                else:
+                    st.success(f"✅ {ticker} 분석 완료!")
             except Exception as ex:
                 err = str(ex)
                 if "Too Many Requests" in err or "Rate" in err or "429" in err:
@@ -546,6 +561,13 @@ def tab_analysis():
     with left:
         rec = st.session_state.get("current_rec")
         if rec:
+            if rec.get("hist_error"):
+                st.markdown(
+                    '<div style="background:#2d2200;border:1px solid #9e6a03;border-radius:8px;'
+                    'padding:8px 14px;margin-bottom:8px;color:#d29922;font-size:13px">'
+                    '⚠️ 부분 분석 (히스토리 없음) — 점수 참고용</div>',
+                    unsafe_allow_html=True,
+                )
             render_stock_info(rec)
             render_sepa_summary(rec)
         else:

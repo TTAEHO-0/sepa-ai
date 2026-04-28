@@ -43,8 +43,24 @@ def _safe(fn):
         return None
 
 
+def _get_fast_info(ticker: str) -> dict:
+    """fast_info — 가벼운 엔드포인트, rate limit 영향 적음."""
+    try:
+        fi = yf.Ticker(ticker).fast_info
+        return {
+            "last_price":         getattr(fi, "last_price",              None),
+            "fifty_day_avg":      getattr(fi, "fifty_day_average",       None),
+            "two_hundred_day_avg":getattr(fi, "two_hundred_day_average", None),
+            "year_high":          getattr(fi, "year_high",               None),
+            "year_low":           getattr(fi, "year_low",                None),
+            "market_cap":         getattr(fi, "market_cap",              None),
+            "three_month_avg_vol":getattr(fi, "three_month_average_volume", None),
+        }
+    except Exception:
+        return {}
+
+
 def _get_spy() -> pd.DataFrame:
-    """SPY 히스토리 캐시 — 세션 없이 yfinance 기본 방식 사용."""
     with _spy_lock:
         if "hist" not in _spy_cache:
             try:
@@ -54,79 +70,71 @@ def _get_spy() -> pd.DataFrame:
         return _spy_cache["hist"]
 
 
-def _fetch_hist(ticker: str) -> pd.DataFrame:
-    """주가 히스토리 — 세션 없이 yfinance 기본 인증 사용."""
-    errors = []
+def _try_hist(ticker: str) -> tuple[pd.DataFrame, str]:
+    """히스토리 시도 — 실패해도 예외 없이 (df, error_msg) 반환."""
+    # 1차: history()
+    try:
+        df = yf.Ticker(ticker).history(period="1y")
+        if df is not None and not df.empty:
+            return df, ""
+    except Exception as e:
+        if "Rate" in str(e) or "429" in str(e) or "RateLimit" in type(e).__name__:
+            return pd.DataFrame(), "rate_limit"
 
-    # 1차: Ticker.history()
-    for attempt in range(3):
-        try:
-            df = yf.Ticker(ticker).history(period="1y")
-            if df is not None and not df.empty:
-                return df
-            errors.append(f"history() 빈 결과 (시도 {attempt+1})")
-        except Exception as e:
-            err_str = str(e)
-            # Rate limit은 더 기다려도 소용없으므로 즉시 중단
-            if "Rate" in err_str or "429" in err_str or "RateLimit" in type(e).__name__:
-                raise ValueError(
-                    "⏳ Yahoo Finance 요청 한도 초과\n\n"
-                    "짧은 시간에 너무 많은 요청이 발생했습니다. "
-                    "**15~30분 후 다시 시도**하세요.\n\n"
-                    "팁: 같은 종목은 3분간 캐시되므로 반복 클릭은 불필요합니다."
-                )
-            errors.append(f"history() 오류 (시도 {attempt+1}): {e}")
-        if attempt < 2:
-            time.sleep(2 * (attempt + 1))
+    # 2차: download() 폴백
+    try:
+        time.sleep(1)
+        df = yf.download(ticker, period="1y", progress=False,
+                         auto_adjust=True, threads=False)
+        if df is not None and not df.empty:
+            if isinstance(df.columns, pd.MultiIndex):
+                df.columns = df.columns.get_level_values(0)
+            return df, ""
+    except Exception:
+        pass
 
-    # 2차: yf.download() 폴백
-    for attempt in range(2):
-        try:
-            time.sleep(2)
-            df = yf.download(ticker, period="1y", progress=False,
-                             auto_adjust=True, threads=False)
-            if df is not None and not df.empty:
-                if isinstance(df.columns, pd.MultiIndex):
-                    df.columns = df.columns.get_level_values(0)
-                return df
-            errors.append(f"download() 빈 결과 (시도 {attempt+1})")
-        except Exception as e:
-            errors.append(f"download() 오류 (시도 {attempt+1}): {e}")
-
-    raise ValueError(
-        f"'{ticker}' 주가 데이터 로딩 실패.\n원인: {errors[-1] if errors else '알 수 없음'}"
-    )
+    return pd.DataFrame(), "empty"
 
 
 def fetch_data(ticker: str) -> dict:
-    # 주가 히스토리 먼저 (실패 시 바로 예외)
-    hist  = _fetch_hist(ticker)
-
-    # 나머지 4개 병렬 실행 — 세션 없이 기본 yfinance 사용
     stock = yf.Ticker(ticker)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+
+    # 모든 소스 병렬 실행 (hist 실패해도 나머지는 계속)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+        f_fast   = pool.submit(_get_fast_info, ticker)
+        f_hist   = pool.submit(_try_hist, ticker)
         f_spy    = pool.submit(_get_spy)
         f_info   = pool.submit(_safe, lambda: stock.info)
         f_income = pool.submit(_safe, lambda: stock.quarterly_income_stmt)
         f_news   = pool.submit(_safe, lambda: stock.news)
 
-        _spy    = f_spy.result()
-        _info   = f_info.result()
-        _income = f_income.result()
-        _news   = f_news.result()
+        fast_info        = f_fast.result()   or {}
+        hist, hist_err   = f_hist.result()
+        _spy             = f_spy.result()
+        _info            = f_info.result()
+        _income          = f_income.result()
+        _news            = f_news.result()
 
         spy_hist         = _spy    if _spy    is not None else pd.DataFrame()
         info             = _info   if _info   is not None else {}
         quarterly_income = _income if _income is not None else pd.DataFrame()
         news             = _news   if _news   is not None else []
 
+    # fast_info로 info 빈 값 보완
+    if not info.get("currentPrice") and fast_info.get("last_price"):
+        info["currentPrice"] = fast_info["last_price"]
+    if not info.get("marketCap") and fast_info.get("market_cap"):
+        info["marketCap"] = fast_info["market_cap"]
+
     return {
         "hist": hist,
         "spy_hist": spy_hist,
+        "fast_info": fast_info,
         "info": info,
         "quarterly_income": quarterly_income,
         "news": news,
         "ticker": ticker,
+        "hist_error": hist_err,
     }
 
 
@@ -136,14 +144,41 @@ def _last(series: pd.Series, default=float("nan")):
     return s.iloc[-1] if not s.empty else default
 
 
-def analyze_trend(hist: pd.DataFrame, spy_hist: pd.DataFrame) -> dict:
+def analyze_trend(hist: pd.DataFrame, spy_hist: pd.DataFrame,
+                  fast_info: dict | None = None) -> dict:
+    fast_info = fast_info or {}
+
+    # hist 없으면 fast_info로 대체
     if hist.empty or len(hist) < 10:
-        price = 0.0
+        price = fast_info.get("last_price") or 0.0
+        ma50  = fast_info.get("fifty_day_avg")  or price
+        ma200 = fast_info.get("two_hundred_day_avg") or price
+        if not price:
+            return {
+                "grade": "N", "current_price": 0.0, "ma50": 0.0, "ma200": 0.0,
+                "pct_above_ma50": 0.0, "pct_above_ma200": 0.0,
+                "above_ma50": False, "above_ma200": False,
+                "ma50_above_ma200": False, "ma200_trending_up": False,
+                "is_stage2": False, "rs_12m": 0.0,
+                "stock_return_12m": 0.0, "spy_return_12m": 0.0,
+            }
+        pct_ma50  = (price - ma50)  / ma50  * 100 if ma50  else 0.0
+        pct_ma200 = (price - ma200) / ma200 * 100 if ma200 else 0.0
+        above_ma50  = price > ma50
+        above_ma200 = price > ma200
+        if above_ma50 and above_ma200 and pct_ma50 > 0:
+            grade = "S"
+        elif above_ma200:
+            grade = "M"
+        elif above_ma50:
+            grade = "N"
+        else:
+            grade = "F"
         return {
-            "grade": "F", "current_price": price, "ma50": price, "ma200": price,
-            "pct_above_ma50": 0.0, "pct_above_ma200": 0.0,
-            "above_ma50": False, "above_ma200": False,
-            "ma50_above_ma200": False, "ma200_trending_up": False,
+            "grade": grade, "current_price": price, "ma50": ma50, "ma200": ma200,
+            "pct_above_ma50": pct_ma50, "pct_above_ma200": pct_ma200,
+            "above_ma50": above_ma50, "above_ma200": above_ma200,
+            "ma50_above_ma200": ma50 > ma200, "ma200_trending_up": False,
             "is_stage2": False, "rs_12m": 0.0,
             "stock_return_12m": 0.0, "spy_return_12m": 0.0,
         }
@@ -457,22 +492,22 @@ def calculate_final_grade(s: str, e: str, p: str, a: str) -> dict:
 
 def analyze(ticker: str) -> dict:
     data = fetch_data(ticker)
-    # fetch_data 내부의 _fetch_hist가 실패 시 ValueError를 발생시키므로
-    # 여기까지 오면 hist는 항상 유효함
-    trend = analyze_trend(data["hist"], data["spy_hist"])
+    trend    = analyze_trend(data["hist"], data["spy_hist"], data.get("fast_info"))
     earnings = analyze_earnings(data["quarterly_income"])
     catalyst = analyze_catalyst(data["info"], data["quarterly_income"], data["news"])
-    timing = analyze_timing(data["hist"])
-    final = calculate_final_grade(
+    timing   = analyze_timing(data["hist"])
+    final    = calculate_final_grade(
         trend["grade"], earnings["grade"], catalyst["grade"], timing["grade"]
     )
     return {
-        "ticker": ticker,
-        "info": data["info"],
-        "trend": trend,
-        "earnings": earnings,
-        "catalyst": catalyst,
-        "timing": timing,
-        "final": final,
-        "news": data["news"],
+        "ticker":    ticker,
+        "info":      data["info"],
+        "fast_info": data.get("fast_info", {}),
+        "hist_error": data.get("hist_error", ""),
+        "trend":     trend,
+        "earnings":  earnings,
+        "catalyst":  catalyst,
+        "timing":    timing,
+        "final":     final,
+        "news":      data["news"],
     }
