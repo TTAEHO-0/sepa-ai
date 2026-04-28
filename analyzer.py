@@ -271,9 +271,27 @@ def _qoq_growth(series: pd.Series) -> list[float]:
     return result
 
 
-def analyze_earnings(quarterly_income: pd.DataFrame) -> dict:
-    results = {"grade": "N"}
+def _quarter_label(ts) -> str:
+    """Timestamp → '25Q1' 형식."""
     try:
+        y, m = int(str(ts)[:4]), int(str(ts)[5:7])
+        q = (m - 1) // 3 + 1
+        return f"{y % 100:02d}Q{q}"
+    except Exception:
+        return str(ts)[:7]
+
+
+def analyze_earnings(quarterly_income: pd.DataFrame) -> dict:
+    results = {"grade": "N", "quarter_labels": []}
+    try:
+        # 분기 날짜 레이블 추출 (최신순 최대 4개)
+        try:
+            qlabels = [_quarter_label(c) for c in quarterly_income.columns[:4]]
+            results["quarter_labels"] = qlabels
+            results["latest_quarter"] = qlabels[0] if qlabels else ""
+        except Exception:
+            pass
+
         eps_row = next(
             (quarterly_income.loc[f] for f in ["Diluted EPS", "Basic EPS", "EPS"]
              if f in quarterly_income.index), None

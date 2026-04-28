@@ -42,11 +42,11 @@ st.markdown("""
     font-weight: 800;
     font-size: 13px;
 }
-.g-VS { background:#033a16; color:#3fb950; border:1px solid #2ea043; }
-.g-S  { background:#0a2d0a; color:#56d364; border:1px solid #3fb950; }
-.g-M  { background:#2d2200; color:#d29922; border:1px solid #9e6a03; }
-.g-N  { background:#1a1a1a; color:#8b949e; border:1px solid #30363d; }
-.g-F  { background:#3d0000; color:#f85149; border:1px solid #da3633; }
+.g-VS { background:#033a16; color:#4ae168; border:1px solid #2ea043; }
+.g-S  { background:#0a2d0a; color:#7ee787; border:1px solid #3fb950; }
+.g-M  { background:#2d2200; color:#e3a820; border:1px solid #9e6a03; }
+.g-N  { background:#1e2530; color:#b0bec8; border:1px solid #4a5568; }
+.g-F  { background:#3d0000; color:#ff6b6b; border:1px solid #da3633; }
 
 /* Final grade banner */
 .final-banner {
@@ -236,6 +236,8 @@ def serialise(analysis: dict) -> dict:
             "latest_rev_growth": e.get("latest_rev_growth"),
             "eps_acceleration": e.get("eps_acceleration", False),
             "rev_acceleration": e.get("rev_acceleration", False),
+            "quarter_labels": e.get("quarter_labels", []),
+            "latest_quarter": e.get("latest_quarter", ""),
         },
         "catalyst": {
             "grade": p["grade"],
@@ -389,6 +391,17 @@ def render_full_analysis(rec: dict):
 
     # ── E: Earnings ───────────────────────────────────────────────────────────
     with st.expander("💰  E — 실적 (Earnings)"):
+        qlabels = e.get("quarter_labels", [])
+        latest_q = e.get("latest_quarter", "")
+        if qlabels:
+            ql_str = " → ".join(qlabels)
+            st.markdown(
+                f'<div style="color:#8b949e;font-size:12px;margin-bottom:8px">'
+                f'분기 데이터: <span style="color:#c9d1d9">{ql_str}</span>'
+                f' &nbsp;|&nbsp; 최신 분기: <span style="color:#58a6ff;font-weight:700">{latest_q}</span>'
+                f' 기준 성장률</div>',
+                unsafe_allow_html=True,
+            )
         c1, c2 = st.columns(2)
         eps = e.get("latest_eps_growth")
         rev = e.get("latest_rev_growth")
